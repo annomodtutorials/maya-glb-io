@@ -5,6 +5,26 @@ All notable changes to Maya GLB I/O are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.3] - 2026-12-02
+
+### Changed
+- **Tidier GLB I/O menu.** *Import...* and *Export...* now run straight away with your saved
+  options; click the **□** option box next to each to change them (Maya-style option windows
+  with Import/Export · Apply · Close). Material Variants Switch and Install Draco Decoder moved
+  under **Tools**. The separate Import / Export Preferences entries are gone.
+
+### Added
+- **Normal maps are: OpenGL / DirectX** export option. glTF is always OpenGL; pick DirectX
+  if your scene uses DirectX-style maps (e.g. taken from Unreal) and the export writes a
+  green-flipped copy. Your files on disk are not touched.
+- The update popup now lists **what's new** in the latest release.
+
+### Fixed — Import
+- Meshes are now **welded** on import (glTF splits vertices at every UV seam / hard edge;
+  some files split every triangle). The file's normals become Maya **hard / soft edges**,
+  so models shade like the file instead of faceted or fully smoothed. Skinning and
+  blendshapes are re-mapped to the welded vertices.
+
 ## [1.0.2] - 2026-12-02
 
 ### Fixed — Export
@@ -94,6 +114,7 @@ Autodesk Maya 2022+.
 - Import and Export Preferences windows; one-time Draco-decoder installer.
 - Drag-and-drop `install.py`, a Maya module `.mod`, and Plug-in Manager loading.
 
+[1.0.3]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.3
 [1.0.2]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.2
 [1.0.1]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.1
 [1.0.0]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.0

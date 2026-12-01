@@ -54,6 +54,9 @@ EXPORT_DEFAULTS = {
     "copyTextures":    (True,         "bool"),  # in reference mode, copy next to output
     "exportSkin":      (True,         "bool"),  # write skinClusters as glTF skins
     "exportAnimation": (True,         "bool"),  # write keyframes as glTF animations
+    # Style of the normal maps plugged into the scene. glTF is always OpenGL
+    # (green up); "directx" flips green on the copy written into the export.
+    "normalMapStyle":  ("opengl",     "str"),   # "opengl" | "directx"
 }
 
 

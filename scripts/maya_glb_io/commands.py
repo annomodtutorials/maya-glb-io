@@ -158,14 +158,19 @@ def show_export_dialog(scope=None):
     return result
 
 
-def show_preferences():
-    """Open the persistent import-preferences editor."""
-    _options_ui.show_preferences_window()
+def show_import_window():
+    """GLB I/O > Import...: import settings + Import button."""
+    _options_ui.show_import_window()
 
 
-def show_export_preferences():
-    """Open the persistent export-preferences editor."""
-    _options_ui.show_export_preferences_window()
+def show_export_window():
+    """GLB I/O > Export...: pick Selection / Whole scene + options, then save."""
+    _options_ui.show_export_window()
+
+
+# Old menu entries (v1.0.x shelves may still call these).
+show_preferences = show_import_window
+show_export_preferences = show_export_window
 
 
 def show_about():

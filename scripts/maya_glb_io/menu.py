@@ -7,6 +7,8 @@ from maya import cmds, mel
 MENU_ID = "glbIO_glTFMenu"
 MENU_LABEL = "GLB I/O"
 
+_CMD = "from maya_glb_io import commands; commands.{0}()"
+
 
 def install():
     if cmds.menu(MENU_ID, exists=True):
@@ -17,67 +19,53 @@ def install():
 
     cmds.menuItem(
         parent=MENU_ID,
-        label="Import .glb / .gltf...",
-        annotation="Open glTF import dialog (uses saved preferences)",
-        command="from maya_glb_io import commands; commands.show_import_dialog()",
+        label="Import...",
+        annotation="Import a .glb / .gltf file with your saved import options",
+        command=_CMD.format("show_import_dialog"),
+    )
+    cmds.menuItem(
+        parent=MENU_ID, optionBox=True,
+        annotation="Import options",
+        command=_CMD.format("show_import_window"),
     )
     cmds.menuItem(
         parent=MENU_ID,
         label="Batch Import...",
         annotation="Import several glTF files in one go",
-        command="from maya_glb_io import commands; commands.show_batch_import_dialog()",
+        command=_CMD.format("show_batch_import_dialog"),
     )
 
     cmds.menuItem(parent=MENU_ID, divider=True)
 
     cmds.menuItem(
         parent=MENU_ID,
-        label="Export Selection to glTF/GLB...",
-        annotation="Export the selected transforms to a .glb or .gltf file",
-        command="from maya_glb_io import commands; commands.show_export_dialog('selection')",
+        label="Export...",
+        annotation="Export the selection or the whole scene to .glb / .gltf",
+        command=_CMD.format("show_export_dialog"),
     )
     cmds.menuItem(
-        parent=MENU_ID,
-        label="Export Scene to glTF/GLB...",
-        annotation="Export every top-level transform in the scene",
-        command="from maya_glb_io import commands; commands.show_export_dialog('scene')",
+        parent=MENU_ID, optionBox=True,
+        annotation="Export options",
+        command=_CMD.format("show_export_window"),
     )
 
     cmds.menuItem(parent=MENU_ID, divider=True)
 
+    tools = cmds.menuItem(parent=MENU_ID, label="Tools", subMenu=True, tearOff=False)
     cmds.menuItem(
-        parent=MENU_ID,
-        label="Material Variants: Find/Arm Switch",
-        annotation="Imports auto-add a 'Material Variant' dropdown to the object "
-                   "(switch it live in the Channel Box / Attribute Editor). Use "
-                   "this only to re-arm + select the switch after reopening a "
-                   "saved scene (scriptJobs don't persist across save/load).",
-        command="from maya_glb_io import commands; commands.select_variant_control()",
+        parent=tools,
+        label="Material Variants Switch",
+        annotation="Re-arm + select the 'Material Variant' switch after reopening "
+                   "a saved scene (scriptJobs don't persist across save/load).",
+        command=_CMD.format("select_variant_control"),
     )
-
     cmds.menuItem(
-        parent=MENU_ID,
-        label="Install Draco Decoder (one-time)...",
+        parent=tools,
+        label="Install Draco Decoder...",
         annotation="Pre-install the DracoPy decoder needed for Draco-compressed "
-                   "glTFs (common on Sketchfab). The importer installs it "
-                   "automatically on first use too, but doing it here gives a "
-                   "heads-up so Maya doesn't appear frozen mid-import.",
-        command="from maya_glb_io import commands; commands.install_draco_decoder()",
-    )
-
-    cmds.menuItem(parent=MENU_ID, divider=True)
-
-    cmds.menuItem(
-        parent=MENU_ID,
-        label="Import Preferences...",
-        annotation="Set default import options (shader target, scale, etc.)",
-        command="from maya_glb_io import commands; commands.show_preferences()",
-    )
-    cmds.menuItem(
-        parent=MENU_ID,
-        label="Export Preferences...",
-        annotation="Set default export options (format, textures, skinning, etc.)",
-        command="from maya_glb_io import commands; commands.show_export_preferences()",
+                   "glTFs (common on Sketchfab). Import installs it on first use "
+                   "too; doing it here avoids a pause mid-import.",
+        command=_CMD.format("install_draco_decoder"),
     )
 
     cmds.menuItem(parent=MENU_ID, divider=True)
@@ -86,13 +74,12 @@ def install():
         parent=MENU_ID,
         label="Check for Updates...",
         annotation="Check GitHub for a newer version of Maya GLB I/O.",
-        command="from maya_glb_io import commands; commands.check_for_updates()",
+        command=_CMD.format("check_for_updates"),
     )
-
     cmds.menuItem(
         parent=MENU_ID,
-        label="About maya_glb_io...",
-        command="from maya_glb_io import commands; commands.show_about()",
+        label="About",
+        command=_CMD.format("show_about"),
     )
 
 

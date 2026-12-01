@@ -44,7 +44,7 @@ def is_newer(latest, current):
 
 
 def fetch_latest(timeout=5):
-    """Return (tag, html_url) of the latest release, or None on any failure."""
+    """Return (tag, html_url, notes) of the latest release, or None on failure."""
     try:
         req = urllib.request.Request(API_URL, headers={
             "Accept": "application/vnd.github+json",
@@ -52,9 +52,31 @@ def fetch_latest(timeout=5):
         })
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return (data.get("tag_name") or "", data.get("html_url") or RELEASES_URL)
+        return (data.get("tag_name") or "", data.get("html_url") or RELEASES_URL,
+                data.get("body") or "")
     except Exception:
         return None
+
+
+def whats_new(notes, limit=8, width=110):
+    """Bullet lines from the release notes, as plain text for a dialog."""
+    out = []
+    for line in (notes or "").splitlines():
+        s = line.strip()
+        if not s.startswith(("- ", "* ")):
+            continue
+        s = s[2:]
+        s = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", s)           # images
+        s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s)       # links -> text
+        s = s.replace("**", "").replace("`", "").strip()
+        if not s:
+            continue
+        if len(s) > width:
+            s = s[:width - 3].rstrip() + "..."
+        out.append(u"• " + s)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _open_url(url):
@@ -65,7 +87,7 @@ def _open_url(url):
         pass
 
 
-def _on_main(tag, url, current, force, ok):
+def _on_main(tag, url, current, force, ok, notes=""):
     """Runs on Maya's main thread (via executeDeferred). Safe to call cmds here."""
     from maya import cmds
 
@@ -77,8 +99,12 @@ def _on_main(tag, url, current, force, ok):
 
     if tag and is_newer(tag, current):
         msg = ("A new version of Maya GLB I/O is available.\n\n"
-               "Installed:  v%s\nLatest:     %s\n\nDownload the update now?"
-               % (current, tag))
+               "Installed:  v%s\nLatest:     %s\n" % (current, tag))
+        bullets = whats_new(notes)
+        if bullets:
+            msg += "\nWhat's new:\n" + "\n".join(bullets) + "\n"
+        msg += ("\nTo update: unzip the download over your current maya-glb-io "
+                "folder, then restart Maya.\n\nDownload the update now?")
         ans = cmds.confirmDialog(
             title="Maya GLB I/O - update available", message=msg,
             button=["Download", "Later"], defaultButton="Download",
@@ -102,10 +128,11 @@ def _run(force):
     current = _current_version()
     res = fetch_latest()
     ok = res is not None
-    tag, url = res if ok else ("", RELEASES_URL)
+    tag, url, notes = res if ok else ("", RELEASES_URL, "")
     try:
         import maya.utils
-        maya.utils.executeDeferred(lambda: _on_main(tag, url, current, force, ok))
+        maya.utils.executeDeferred(
+            lambda: _on_main(tag, url, current, force, ok, notes))
     except Exception:
         pass
 

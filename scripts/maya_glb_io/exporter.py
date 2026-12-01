@@ -143,6 +143,12 @@ def export_nodes(transforms, path, options=None):
     root_indices = builder.root_node_indices
     skins = builder.skins
 
+    # glTF normal maps are OpenGL (green up). DirectX maps get a green-flipped
+    # copy written into the export; the scene's own files are never touched.
+    if options.get("normalMapStyle", "opengl") == "directx":
+        _flip_normal_maps_to_opengl(materials, builder.image_cache, path,
+                                    embed, copy_tex)
+
     # Texture handling: in REFERENCE mode, optionally copy sources next to the
     # output and set each image's uri to the (relative) copied name.
     if not embed:
@@ -1413,6 +1419,78 @@ def _normalize_options(options):
 # ---------------------------------------------------------------------------
 # Reference-mode texture finalisation
 # ---------------------------------------------------------------------------
+
+def _flip_normal_maps_to_opengl(materials, image_cache, out_path, embed, copy_tex):
+    """Point every normal-map slot at a green-flipped PNG copy of its file."""
+    import tempfile
+
+    refs = []
+    for mat in materials:
+        if mat.normal_texture is not None:
+            refs.append(mat.normal_texture)
+        cc = (mat.extensions or {}).get("KHR_materials_clearcoat") or {}
+        n = cc.get("clearcoatNormalTexture")
+        if isinstance(n, dict) and n.get("_tex") is not None:
+            refs.append(n["_tex"])
+    if not refs:
+        return
+
+    # Reference mode without copying points uris at the files themselves, so
+    # the flipped copy must sit next to the output; otherwise a temp folder.
+    if not embed and not copy_tex:
+        out_dir = os.path.dirname(os.path.abspath(out_path))
+    else:
+        out_dir = tempfile.mkdtemp(prefix="glb_io_normals_")
+
+    done = {}
+    for tex in refs:
+        src = tex.image.file_path
+        if not src or not os.path.isfile(src):
+            continue
+        key = os.path.normcase(os.path.abspath(src))
+        if key not in done:
+            base = os.path.splitext(os.path.basename(src))[0].strip()
+            dst = os.path.join(out_dir, base + "_OpenGL.png")
+            try:
+                _write_green_flipped(src, dst)
+            except Exception as exc:
+                om.MGlobal.displayWarning(
+                    "[glb_io] export: could not flip normal map '%s': %s"
+                    % (src, exc))
+                done[key] = None
+                continue
+            img = GX.ImageRef(file_path=dst, mime="image/png")
+            image_cache[os.path.normcase(os.path.abspath(dst))] = img
+            done[key] = img
+            om.MGlobal.displayInfo(
+                "[glb_io] export: DirectX normal map flipped to OpenGL: %s" % src)
+        if done[key] is not None:
+            tex.image = done[key]
+
+
+def _write_green_flipped(src, dst):
+    """Save `src` as PNG with the green channel inverted (Maya's Qt, no deps).
+
+    Painting pure green in Difference mode gives |G - 255| = 255 - G while
+    red and blue stay |c - 0| = c. Same code on PySide2 and PySide6, no raw
+    pixel pointers. (Normal-map alpha is unused by glTF and comes out opaque.)
+    """
+    from maya_glb_io._compat import import_qt
+    _QtCore, QtGui, _QtWidgets, _wrap = import_qt()
+
+    img = QtGui.QImage(src)
+    if img.isNull():
+        raise IOError("Qt could not read the image")
+    img = img.convertToFormat(QtGui.QImage.Format_RGB32)
+    painter = QtGui.QPainter(img)
+    try:
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode_Difference)
+        painter.fillRect(img.rect(), QtGui.QColor(0, 255, 0))
+    finally:
+        painter.end()
+    if not img.save(dst, "PNG"):
+        raise IOError("could not write %s" % dst)
+
 
 def _finalize_reference_textures(image_cache, out_path, copy_tex):
     """In REFERENCE mode, set each ImageRef.name to the uri the glTF should use.

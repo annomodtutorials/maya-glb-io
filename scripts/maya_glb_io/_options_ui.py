@@ -68,11 +68,17 @@ _WX_APPLY_XFORM = _EXP_PREFIX + "applyTransforms"
 _WX_EXPORT_SKIN = _EXP_PREFIX + "exportSkin"
 _WX_EXPORT_ANIM = _EXP_PREFIX + "exportAnimation"
 _WX_YUP = _EXP_PREFIX + "yUp"
+_WX_NORMAL_STYLE = _EXP_PREFIX + "normalMapStyle"
 
 
 FORMAT_OPTIONS = [
     ("glTF Binary (.glb)", "glb"),
     ("glTF + .bin (.gltf)", "gltf"),
+]
+
+NORMAL_STYLE_OPTIONS = [
+    ("OpenGL - Maya / Blender / Substance OpenGL", "opengl"),
+    ("DirectX - Unreal / Substance DirectX", "directx"),
 ]
 
 
@@ -97,56 +103,38 @@ def handle(parent, action, initial_settings, result_callback):
 # ---------------------------------------------------------------------------
 
 def build_ui(parent, initial_settings):
-    """Populate the File Type Specific Options panel inside the given parent layout."""
+    """Import option widgets. Used by File > Import's options panel and by the
+    GLB I/O > Import option box window."""
     opts = _resolve_initial_options(initial_settings)
 
     cmds.setParent(parent)
+    outer = cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
 
-    outer = cmds.columnLayout(adjustableColumn=True, rowSpacing=4)
-
-    cmds.frameLayout(
-        label="glTF 2.0 Import",
-        collapsable=False,
-        marginHeight=6,
-        marginWidth=8,
-    )
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=3)
-
-    _option_menu(_W_TARGET, "Shader Target", TARGET_OPTIONS, opts.get("target", ""))
-    _option_menu(_W_SCALE, "Unit Scale", SCALE_OPTIONS, opts.get("scale", "auto"))
-    cmds.separator(height=8, style="none")
-    _checkbox(_W_USE_NAMESPACE, "Use Namespace (prefix:)", opts.get("useNamespace", False))
-    _checkbox(_W_SKIP_MATS, "Skip Materials (geometry only)", opts.get("skipMaterials", False))
-    _checkbox(_W_SKIP_SKIN, "Skip Skinning (no skinCluster)", opts.get("skipSkinning", False))
-    _checkbox(_W_IMPORT_ANIM, "Import Animation (keyframes)", opts.get("importAnimation", True))
-    cmds.separator(height=4, style="none")
-    _checkbox(_W_CENTER_PIVOT, "Center Pivot on bbox", opts.get("centerPivot", False))
-    _checkbox(_W_CENTER_ORIGIN, "Center Geometry on Origin", opts.get("centerOnOrigin", False))
-    _checkbox(_W_DROP_FLOOR, "Drop to Floor (sit on grid)", opts.get("dropToFloor", True))
-    _checkbox(_W_BAKE, "Bake transforms on import (clean)", opts.get("bakeTransforms", True))
-
-    cmds.setParent("..")  # columnLayout
-    cmds.setParent("..")  # frameLayout
-
-    cmds.frameLayout(
-        label="Advanced",
-        collapsable=True,
-        collapse=True,
-        marginHeight=6,
-        marginWidth=8,
-    )
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=3)
-
-    _checkbox(_W_SPECGLOSS, "Convert spec-gloss to metal-rough", opts.get("convertSpecGloss", True))
-    _text_field(_W_MAT_PREFIX, "Material Name Prefix", opts.get("materialPrefix", ""))
-    _text_field(_W_EMISSION_LUM, "Emission Luminance (nits)",
+    _section("Materials")
+    _option_menu(_W_TARGET, "Shader", TARGET_OPTIONS, opts.get("target", ""))
+    _checkbox(_W_SKIP_MATS, "Skip materials (geometry only)", opts.get("skipMaterials", False))
+    _checkbox(_W_SPECGLOSS, "Convert spec-gloss to metal-rough",
+              opts.get("convertSpecGloss", True))
+    _text_field(_W_MAT_PREFIX, "Name prefix", opts.get("materialPrefix", ""))
+    _text_field(_W_EMISSION_LUM, "Emission (nits)",
                 str(opts.get("emissionLuminance", "1000.0")))
+    _end_section()
 
-    cmds.setParent("..")  # columnLayout
-    cmds.setParent("..")  # frameLayout
+    _section("Placement")
+    _option_menu(_W_SCALE, "Unit scale", SCALE_OPTIONS, opts.get("scale", "auto"))
+    _checkbox(_W_DROP_FLOOR, "Drop to floor", opts.get("dropToFloor", True))
+    _checkbox(_W_CENTER_ORIGIN, "Center on origin", opts.get("centerOnOrigin", False))
+    _checkbox(_W_CENTER_PIVOT, "Center pivot", opts.get("centerPivot", False))
+    _checkbox(_W_BAKE, "Bake transforms (clean hierarchy)", opts.get("bakeTransforms", True))
+    _checkbox(_W_USE_NAMESPACE, "Use namespace", opts.get("useNamespace", False))
+    _end_section()
 
-    cmds.setParent("..")  # outer columnLayout
+    _section("Rigging & Animation")
+    _checkbox(_W_SKIP_SKIN, "Skip skinning", opts.get("skipSkinning", False))
+    _checkbox(_W_IMPORT_ANIM, "Import animation", opts.get("importAnimation", True))
+    _end_section()
 
+    cmds.setParent("..")  # outer
     return outer
 
 
@@ -171,14 +159,31 @@ def query_ui():
 
 
 # ---------------------------------------------------------------------------
-# Widget helpers
+# Widget helpers — Maya option-window style: one label column on the left,
+# check boxes sit in the control column with their text to the right.
 # ---------------------------------------------------------------------------
+
+_LABEL_W = 140
+_CTRL_W = 260
+
+
+def _section(label):
+    cmds.frameLayout(label=label, collapsable=True, collapse=False,
+                     marginHeight=6, marginWidth=4)
+    cmds.columnLayout(adjustableColumn=True, rowSpacing=3)
+
+
+def _end_section():
+    cmds.setParent("..")  # columnLayout
+    cmds.setParent("..")  # frameLayout
+
 
 def _option_menu(name, label, options, current_value):
     """options = [(label_text, internal_value), ...]."""
     if cmds.optionMenuGrp(name, exists=True):
         cmds.deleteUI(name)
-    cmds.optionMenuGrp(name, label=label, columnWidth2=(300, 220), columnAlign2=("right", "left"))
+    cmds.optionMenuGrp(name, label=label, columnWidth2=(_LABEL_W, _CTRL_W),
+                       columnAlign2=("right", "left"))
     sel_idx = 1
     for i, (label_text, value) in enumerate(options, start=1):
         cmds.menuItem(label=label_text)
@@ -197,13 +202,8 @@ def _query_option_menu(name, options):
 def _checkbox(name, label, value):
     if cmds.checkBoxGrp(name, exists=True):
         cmds.deleteUI(name)
-    cmds.checkBoxGrp(
-        name,
-        label=label,
-        value1=bool(value),
-        columnWidth2=(300, 80),
-        columnAlign2=("right", "left"),
-    )
+    cmds.checkBoxGrp(name, label="", label1=label, value1=bool(value),
+                     numberOfCheckBoxes=1, columnWidth2=(_LABEL_W, _CTRL_W))
 
 
 def _query_checkbox(name):
@@ -215,13 +215,9 @@ def _query_checkbox(name):
 def _text_field(name, label, value):
     if cmds.textFieldGrp(name, exists=True):
         cmds.deleteUI(name)
-    cmds.textFieldGrp(
-        name,
-        label=label,
-        text=value or "",
-        columnWidth2=(300, 220),
-        columnAlign2=("right", "left"),
-    )
+    cmds.textFieldGrp(name, label=label, text=value or "",
+                      columnWidth2=(_LABEL_W, _CTRL_W),
+                      columnAlign2=("right", "left"))
 
 
 def _query_text_field(name):
@@ -231,123 +227,136 @@ def _query_text_field(name):
 
 
 def _resolve_initial_options(initial_settings):
-    """If `initial_settings` is non-empty, parse it. Otherwise pull defaults from prefs.
-
-    This lets a fresh File > Import dialog open already populated with the user's
-    saved preferences (set via GLB I/O > Preferences...).
-    """
+    """If `initial_settings` is non-empty, parse it. Otherwise pull the saved
+    settings (from the GLB I/O > Import option box)."""
     if initial_settings:
         return _prefs.parse(initial_settings)
     return _prefs.get_all()
 
 
-# ---------------------------------------------------------------------------
-# Standalone Preferences window (separate from File > Import)
-# ---------------------------------------------------------------------------
+def _option_window(win_id, title, build, action_label, on_action, on_apply,
+                   on_reset, height):
+    """Maya-style option window: settings on top, [Action] [Apply] [Close] at
+    the bottom, plus Edit > Reset Settings in the menu bar."""
+    for w in (IMPORT_WIN_ID, EXPORT_WIN_ID):
+        if cmds.window(w, exists=True):
+            cmds.deleteUI(w)
 
-PREFS_WIN_ID = "glbIOPreferencesWindow"
+    cmds.window(win_id, title=title, widthHeight=(460, height),
+                sizeable=True, menuBar=True)
+    cmds.menu(label="Edit")
+    cmds.menuItem(label="Reset Settings", command=on_reset)
 
+    form = cmds.formLayout()
+    scroll = cmds.scrollLayout(childResizable=True)
+    build(cmds.columnLayout(adjustableColumn=True))
+    cmds.setParent(form)
 
-def show_preferences_window():
-    if cmds.window(PREFS_WIN_ID, exists=True):
-        cmds.deleteUI(PREFS_WIN_ID)
-
-    cmds.window(
-        PREFS_WIN_ID,
-        title="glTF 2.0 Importer Preferences",
-        widthHeight=(560, 470),
-        sizeable=True,
+    b1 = cmds.button(label=action_label, height=28, command=on_action)
+    b2 = cmds.button(label="Apply", height=28, command=on_apply)
+    b3 = cmds.button(label="Close", height=28,
+                     command=lambda *a: cmds.deleteUI(win_id))
+    cmds.formLayout(
+        form, edit=True,
+        attachForm=[(scroll, "top", 4), (scroll, "left", 4), (scroll, "right", 4),
+                    (b1, "left", 4), (b1, "bottom", 4),
+                    (b2, "bottom", 4), (b3, "bottom", 4), (b3, "right", 4)],
+        attachControl=[(scroll, "bottom", 4, b1)],
+        attachPosition=[(b1, "right", 2, 33), (b2, "left", 2, 33),
+                        (b2, "right", 2, 67), (b3, "left", 2, 67)],
+        attachNone=[(b1, "top"), (b2, "top"), (b3, "top")],
     )
-
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=6, columnAttach=("both", 10))
-    cmds.text(
-        label="Defaults applied to every import. Override per-import in File > Import.",
-        align="left",
-        wordWrap=True,
-        height=30,
-    )
-
-    # Reuse the same widgets as File Specifics — fresh build inside the window
-    build_ui(cmds.columnLayout(adjustableColumn=True), "")
-
-    cmds.setParent("..")  # outer columnLayout from build_ui
-
-    cmds.separator(height=10, style="in")
-
-    cmds.rowLayout(numberOfColumns=4, columnAlign4=("center",) * 4, adjustableColumn=4)
-    cmds.button(label="Save", width=100, command=_save_prefs_and_close)
-    cmds.button(label="Reset to Defaults", width=140, command=_reset_prefs_and_rebuild)
-    cmds.button(label="Cancel", width=100, command=_close_prefs_window)
-    cmds.text(label="", width=10)
-    cmds.setParent("..")
-
-    cmds.showWindow(PREFS_WIN_ID)
+    cmds.showWindow(win_id)
 
 
-def _save_prefs_and_close(*args):
-    serialised = query_ui()
-    parsed = _prefs.parse(serialised)
-    for k, v in parsed.items():
+# ---------------------------------------------------------------------------
+# Import option box (menu: GLB I/O > Import... [option box])
+# ---------------------------------------------------------------------------
+
+IMPORT_WIN_ID = "glbIOImportOptions"
+
+
+def show_import_window():
+    _option_window(
+        IMPORT_WIN_ID, "GLB I/O Import Options",
+        lambda parent: build_ui(parent, ""),
+        "Import", _import_action, _import_apply, _import_reset, 520)
+
+
+def _import_apply(*args):
+    for k, v in _prefs.parse(query_ui()).items():
         _prefs.set_(k, v)
-    cmds.deleteUI(PREFS_WIN_ID)
-    cmds.confirmDialog(title="Saved", message="Import preferences updated.", button=["OK"])
 
 
-def _reset_prefs_and_rebuild(*args):
+def _import_action(*args):
+    _import_apply()
+    cmds.deleteUI(IMPORT_WIN_ID)
+    from maya_glb_io import commands
+    commands.show_import_dialog()
+
+
+def _import_reset(*args):
     _prefs.reset_all()
-    cmds.deleteUI(PREFS_WIN_ID)
-    show_preferences_window()
-
-
-def _close_prefs_window(*args):
-    if cmds.window(PREFS_WIN_ID, exists=True):
-        cmds.deleteUI(PREFS_WIN_ID)
+    show_import_window()
 
 
 # ---------------------------------------------------------------------------
-# Export UI build / query (separate widgets from the import side)
+# Export option box (menu: GLB I/O > Export... [option box])
 # ---------------------------------------------------------------------------
+#
+# NOTE: Maya's MPxFileTranslator shares ONE optionsScript between import and
+# export, so File > Export has no Specifics panel of ours. These saved settings
+# are used by GLB I/O > Export... and by File > Export All / Export Selection.
+
+EXPORT_WIN_ID = "glbIOExportOptions"
+_WX_SCOPE = _EXP_PREFIX + "scope"
+
 
 def build_export_ui(parent, opts):
-    """Populate the given parent layout with the export option widgets.
-
-    `opts` is a dict of current values (typically from _prefs.get_all_export()).
-    Reuses the generic _option_menu/_checkbox helpers.
-    """
     cmds.setParent(parent)
+    outer = cmds.columnLayout(adjustableColumn=True, rowSpacing=2)
 
-    outer = cmds.columnLayout(adjustableColumn=True, rowSpacing=4)
+    _section("General")
+    if cmds.radioButtonGrp(_WX_SCOPE, exists=True):
+        cmds.deleteUI(_WX_SCOPE)
+    cmds.radioButtonGrp(
+        _WX_SCOPE, label="Export", numberOfRadioButtons=2,
+        labelArray2=["Selection", "Whole scene"],
+        select=2 if opts.get("scope", "selection") == "scene" else 1,
+        columnWidth3=(_LABEL_W, 90, 120), columnAlign=(1, "right"))
+    _option_menu(_WX_FORMAT, "File format", FORMAT_OPTIONS, opts.get("format", "glb"))
+    _end_section()
 
-    cmds.frameLayout(
-        label="glTF 2.0 Export",
-        collapsable=False,
-        marginHeight=6,
-        marginWidth=8,
-    )
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=3)
+    _section("Textures")
+    _option_menu(_WX_NORMAL_STYLE, "Normal maps are", NORMAL_STYLE_OPTIONS,
+                 opts.get("normalMapStyle", "opengl"))
+    _checkbox(_WX_EMBED, "Embed textures in file", opts.get("embedTextures", False))
+    _checkbox(_WX_COPY_TEX, "Copy textures next to file", opts.get("copyTextures", True))
+    _end_section()
 
-    _option_menu(_WX_FORMAT, "File Format", FORMAT_OPTIONS, opts.get("format", "glb"))
-    cmds.separator(height=8, style="none")
-    _checkbox(_WX_EMBED, "Embed Textures", opts.get("embedTextures", False))
-    _checkbox(_WX_CONVERT_UNITS, "Convert Units to Metres", opts.get("convertUnits", True))
-    _checkbox(_WX_COPY_TEX, "Copy Textures Next to File", opts.get("copyTextures", True))
-    _checkbox(_WX_APPLY_XFORM, "Bake Transforms into Verts", opts.get("applyTransforms", False))
-    cmds.separator(height=4, style="none")
-    _checkbox(_WX_EXPORT_SKIN, "Export Skinning (skinClusters)", opts.get("exportSkin", True))
-    _checkbox(_WX_EXPORT_ANIM, "Export Animation (keyframes)", opts.get("exportAnimation", True))
+    _section("Geometry")
+    _checkbox(_WX_CONVERT_UNITS, "Convert units to metres", opts.get("convertUnits", True))
+    _checkbox(_WX_APPLY_XFORM, "Bake transforms into vertices",
+              opts.get("applyTransforms", False))
+    _end_section()
 
-    cmds.setParent("..")  # columnLayout
-    cmds.setParent("..")  # frameLayout
+    _section("Rigging & Animation")
+    _checkbox(_WX_EXPORT_SKIN, "Skinning", opts.get("exportSkin", True))
+    _checkbox(_WX_EXPORT_ANIM, "Animation", opts.get("exportAnimation", True))
+    _end_section()
 
-    cmds.setParent("..")  # outer columnLayout
-
+    cmds.setParent("..")  # outer
     return outer
 
 
 def query_export_ui():
     """Read every export UI widget, return the serialised options string."""
+    sel = cmds.radioButtonGrp(_WX_SCOPE, query=True, select=True) \
+        if cmds.radioButtonGrp(_WX_SCOPE, exists=True) else 1
     opts = {
+        "scope":           "scene" if sel == 2 else "selection",
         "format":          _query_option_menu(_WX_FORMAT, FORMAT_OPTIONS),
+        "normalMapStyle":  _query_option_menu(_WX_NORMAL_STYLE, NORMAL_STYLE_OPTIONS),
         "embedTextures":   _query_checkbox(_WX_EMBED),
         "convertUnits":    _query_checkbox(_WX_CONVERT_UNITS),
         "copyTextures":    _query_checkbox(_WX_COPY_TEX),
@@ -358,71 +367,28 @@ def query_export_ui():
     return _prefs.serialize(opts)
 
 
-# ---------------------------------------------------------------------------
-# Standalone Export Preferences window
-# ---------------------------------------------------------------------------
-#
-# NOTE: Maya's MPxFileTranslator shares ONE optionsScript between import and
-# export, so we cannot cleanly show a distinct File > Export Specifics panel.
-# This standalone window is the deliverable; the menu's Export Selection/Scene
-# commands consume the saved prefs via _prefs.get_all_export().
-
-EXPORT_PREFS_WIN_ID = "glbIOExportPreferencesWindow"
+def show_export_window():
+    _option_window(
+        EXPORT_WIN_ID, "GLB I/O Export Options",
+        lambda parent: build_export_ui(parent, _prefs.get_all_export()),
+        "Export", _export_action, _export_apply, _export_reset, 470)
 
 
-def show_export_preferences_window():
-    if cmds.window(EXPORT_PREFS_WIN_ID, exists=True):
-        cmds.deleteUI(EXPORT_PREFS_WIN_ID)
-
-    cmds.window(
-        EXPORT_PREFS_WIN_ID,
-        title="glTF 2.0 Exporter Preferences",
-        widthHeight=(560, 400),
-        sizeable=True,
-    )
-
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=6, columnAttach=("both", 10))
-    cmds.text(
-        label="Defaults applied to every export (Export Selection / Export Scene).",
-        align="left",
-        wordWrap=True,
-        height=30,
-    )
-
-    build_export_ui(cmds.columnLayout(adjustableColumn=True), _prefs.get_all_export())
-
-    cmds.setParent("..")  # outer columnLayout from build_export_ui
-
-    cmds.separator(height=10, style="in")
-
-    cmds.rowLayout(numberOfColumns=4, columnAlign4=("center",) * 4, adjustableColumn=4)
-    cmds.button(label="Save", width=100, command=_save_export_prefs_and_close)
-    cmds.button(label="Reset to Defaults", width=140, command=_reset_export_prefs_and_rebuild)
-    cmds.button(label="Cancel", width=100, command=_close_export_prefs_window)
-    cmds.text(label="", width=10)
-    cmds.setParent("..")
-
-    cmds.showWindow(EXPORT_PREFS_WIN_ID)
-
-
-def _save_export_prefs_and_close(*args):
-    serialised = query_export_ui()
-    parsed = _prefs.parse(serialised)
-    for k, v in parsed.items():
+def _export_apply(*args):
+    for k, v in _prefs.parse(query_export_ui()).items():
         _prefs.set_export(k, v)
-    cmds.deleteUI(EXPORT_PREFS_WIN_ID)
-    cmds.confirmDialog(title="Saved", message="Export preferences updated.", button=["OK"])
 
 
-def _reset_export_prefs_and_rebuild(*args):
+def _export_action(*args):
+    _export_apply()
+    cmds.deleteUI(EXPORT_WIN_ID)
+    from maya_glb_io import commands
+    commands.show_export_dialog()
+
+
+def _export_reset(*args):
     _prefs.reset_all_export()
-    cmds.deleteUI(EXPORT_PREFS_WIN_ID)
-    show_export_preferences_window()
-
-
-def _close_export_prefs_window(*args):
-    if cmds.window(EXPORT_PREFS_WIN_ID, exists=True):
-        cmds.deleteUI(EXPORT_PREFS_WIN_ID)
+    show_export_window()
 
 
 # ---------------------------------------------------------------------------

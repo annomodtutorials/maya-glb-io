@@ -1059,22 +1059,62 @@ def _build_primitive(gltf, prim, name, materials, parent,
 
     num_tris = len(indices) // 3
 
-    points = om.MPointArray()
-    for p in positions:
-        x, y, z = coord_convert((p[0], p[1], p[2]))
-        points.append(om.MPoint(x, y, z))
+    # glTF splits a vertex wherever its UV or normal differs (every UV seam /
+    # hard edge; some exporters split every triangle). Weld coincident
+    # positions back into one Maya vertex so the mesh is connected; UVs stay
+    # per face-vertex and the file's normals become hard / soft edges below.
+    # weld[i] = Maya vertex of glTF vertex i; rep[v] = a glTF vertex for v.
+    weld = []
+    rep = []
+    seen = {}
+    for i, p in enumerate(positions):
+        key = (p[0], p[1], p[2])
+        v = seen.get(key)
+        if v is None:
+            v = len(rep)
+            seen[key] = v
+            rep.append(i)
+        weld.append(v)
 
     poly_counts = om.MIntArray()
     for _ in range(num_tris):
         poly_counts.append(3)
 
-    poly_connects = om.MIntArray()
-    for idx in indices:
-        poly_connects.append(idx)
-
     transform_obj = _node_to_mobject(parent)
-    mfn = om.MFnMesh()
-    mfn.create(points, poly_counts, poly_connects, parent=transform_obj)
+    mfn = None
+    for welded in (True, False):
+        if not welded:
+            weld = list(range(len(positions)))
+            rep = list(range(len(positions)))
+        points = om.MPointArray()
+        for i in rep:
+            p = positions[i]
+            x, y, z = coord_convert((p[0], p[1], p[2]))
+            points.append(om.MPoint(x, y, z))
+        poly_connects = om.MIntArray()
+        for idx in indices:
+            poly_connects.append(weld[idx])
+        try:
+            mfn = om.MFnMesh()
+            mfn.create(points, poly_counts, poly_connects, parent=transform_obj)
+            break
+        except RuntimeError:
+            if not welded:
+                raise
+            om.MGlobal.displayWarning(
+                "[glb_io] '%s': welded mesh rejected by Maya (non-manifold); "
+                "importing with split vertices" % name)
+
+    file_normals = None
+    if gltf.primitive_has_draco(prim):
+        file_normals = decoded.get("NORMAL")
+    elif "NORMAL" in attrs:
+        file_normals = gltf.read_accessor(attrs["NORMAL"])
+    try:
+        _apply_edge_hardness(mfn, indices, weld, file_normals, coord_convert)
+    except Exception as e:
+        om.MGlobal.displayWarning(
+            "[glb_io] '%s': could not apply file normals: %s" % (name, e))
 
     # UVs (channel 0). For Draco primitives the UVs come from the decoded
     # stream (draco_uvs); otherwise from the TEXCOORD_0 accessor. Both feed the
@@ -1096,6 +1136,8 @@ def _build_primitive(gltf, prim, name, materials, parent,
             uv_counts = om.MIntArray()
             for _ in range(num_tris):
                 uv_counts.append(3)
+            # UV ids stay the ORIGINAL glTF vertex ids (one UV per glTF
+            # vertex), so seams survive the position weld.
             uv_ids = om.MIntArray()
             for idx in indices:
                 uv_ids.append(idx)
@@ -1136,6 +1178,7 @@ def _build_primitive(gltf, prim, name, materials, parent,
                 gltf, prim, name, parent, shape_path, points,
                 poly_counts, poly_connects, coord_convert,
                 node_index, default_weights, target_names, node_to_blendshape,
+                rep=rep,
             )
         except Exception as e:
             om.MGlobal.displayWarning(
@@ -1167,13 +1210,67 @@ def _build_primitive(gltf, prim, name, materials, parent,
                 )
                 break
         if joint_indices:
+            # Re-index per Maya (welded) vertex.
+            joint_indices = [[s[i] for i in rep] for s in joint_indices]
+            weight_values = [[s[i] for i in rep] for s in weight_values]
             skin_jobs.append({
                 "shape": shape_path,
                 "skin_index": skin_index,
                 "joints_sets": joint_indices,    # list of [(j0,j1,j2,j3), ...]
                 "weights_sets": weight_values,   # list of [(w0,w1,w2,w3), ...]
-                "vertex_count": len(positions),
+                "vertex_count": len(rep),
             })
+
+
+def _apply_edge_hardness(mfn, indices, weld, file_normals, coord_convert):
+    """Turn the file's per-vertex normals into Maya hard / soft edges.
+
+    An edge is HARD where the two faces sharing it carry different normals at
+    either end, SOFT where they match — so the mesh shades like the file,
+    without locking normals. No NORMAL in the file means flat shading (glTF
+    spec), so every edge is hard.
+    """
+    if not file_normals:
+        for e in range(mfn.numEdges):
+            mfn.setEdgeSmoothing(e, False)
+        mfn.cleanupEdgeSmoothing()
+        mfn.updateSurface()
+        return
+
+    o = coord_convert((0.0, 0.0, 0.0))
+    nrm = []
+    for n in file_normals:
+        c = coord_convert((n[0], n[1], n[2]))
+        x, y, z = c[0] - o[0], c[1] - o[1], c[2] - o[2]
+        ln = (x * x + y * y + z * z) ** 0.5 or 1.0
+        nrm.append((x / ln, y / ln, z / ln))
+
+    def same(a, b):
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] > 0.9999  # < ~0.8 deg
+
+    edges = {}  # (va, vb) -> [glTF vertex at va, glTF vertex at vb] per face
+    for t in range(len(indices) // 3):
+        g = indices[t * 3:t * 3 + 3]
+        for a, b in ((g[0], g[1]), (g[1], g[2]), (g[2], g[0])):
+            va, vb = weld[a], weld[b]
+            if va > vb:
+                va, vb, a, b = vb, va, b, a
+            edges.setdefault((va, vb), []).append((a, b))
+
+    for e in range(mfn.numEdges):
+        v0, v1 = mfn.getEdgeVertices(e)
+        key = (v0, v1) if v0 < v1 else (v1, v0)
+        uses = edges.get(key, ())
+        smooth = True
+        if len(uses) > 1:
+            a0, b0 = uses[0]
+            for a, b in uses[1:]:
+                if not (same(nrm[a0], nrm[a]) and same(nrm[b0], nrm[b])):
+                    smooth = False
+                    break
+        mfn.setEdgeSmoothing(e, smooth)
+    mfn.cleanupEdgeSmoothing()
+    mfn.updateSurface()
 
 
 # ---------------------------------------------------------------------------
@@ -1182,7 +1279,8 @@ def _build_primitive(gltf, prim, name, materials, parent,
 
 def _build_morph_targets(gltf, prim, name, parent, shape_path, base_points,
                          poly_counts, poly_connects, coord_convert, node_index,
-                         default_weights, target_names, node_to_blendshape):
+                         default_weights, target_names, node_to_blendshape,
+                         rep=None):
     """Build a Maya blendShape from a primitive's glTF morph targets.
 
     glTF morph targets store per-vertex POSITION deltas (added to the base
@@ -1251,8 +1349,9 @@ def _build_morph_targets(gltf, prim, name, parent, shape_path, base_points,
         pts = om.MPointArray()
         for vi in range(base_count):
             bp = base_points[vi]
-            if deltas and vi < len(deltas):
-                d = deltas[vi]
+            gi = rep[vi] if rep is not None else vi  # glTF vertex for Maya vi
+            if deltas and gi < len(deltas):
+                d = deltas[gi]
                 dx, dy, dz = coord_convert((d[0], d[1], d[2]))
                 pts.append(om.MPoint(bp.x + dx, bp.y + dy, bp.z + dz))
             else:

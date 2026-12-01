@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Maya 2022+](https://img.shields.io/badge/Maya-2022%2B-blue.svg)](https://www.autodesk.com/products/maya/)
-[![Version 1.0.2](https://img.shields.io/badge/version-1.0.2-orange.svg)](CHANGELOG.md)
+[![Version 1.0.3](https://img.shields.io/badge/version-1.0.3-orange.svg)](CHANGELOG.md)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 Maya GLB I/O brings full glTF 2.0 in **both directions** to Maya — geometry, PBR materials,
@@ -171,22 +171,21 @@ If you just want to try it without touching modules or environment variables:
 All commands live under the **GLB I/O** menu (and `.glb` / `.gltf` also show up in Maya's native
 **File → Import** dialog).
 
-- **Import a model** — *GLB I/O → Import .glb / .gltf...* Pick a file and it imports using your
-  saved Import Preferences. For per-file option tweaks (shader target, scale, drop-to-floor, etc.)
-  use Maya's native **File → Import** instead — it shows the full options panel.
-- **Batch import** — *GLB I/O → Batch Import...* to import several files at once.
+- **Import a model** — *GLB I/O → Import...* picks a file and imports it with your saved
+  options. Click the **□** option box next to it to change the options (shader, scale,
+  drop-to-floor, etc.).
+- **Batch import** — *GLB I/O → Batch Import...* to import several files at once, with the same
+  options.
+- **Export** — *GLB I/O → Export...* asks where to save and exports with your saved options.
+  Click the **□** option box to change them: **Selection** or **Whole scene**, file format, and
+  **Normal maps are** OpenGL or DirectX. Maya's **File → Export** uses the same options.
 - **Switch material variants** — after importing a model that uses `KHR_materials_variants`, select
   the object and change the **Material Variant** dropdown in the **Channel Box / Attribute Editor**.
   The scene re-skins instantly. After reopening a saved scene, run
-  *GLB I/O → Material Variants: Find/Arm Switch* once to re-arm the live dropdown.
+  *GLB I/O → Tools → Material Variants Switch* once to re-arm the live dropdown.
 - **Draco (compressed) files** — these import automatically; the first time, the decoder is
   downloaded for you. To get it out of the way ahead of time, run
-  *GLB I/O → Install Draco Decoder (one-time)...*
-- **Export selection** — select your objects, then *GLB I/O → Export Selection to glTF/GLB...*
-  Choose `.glb` or `.gltf` in the save dialog.
-- **Export the whole scene** — *GLB I/O → Export Scene to glTF/GLB...*
-- **Preferences** — *GLB I/O → Import Preferences...* and *Export Preferences...* set the defaults
-  used by the quick Import/Export menu items.
+  *GLB I/O → Tools → Install Draco Decoder...*
 
 ---
 
