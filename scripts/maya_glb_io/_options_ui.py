@@ -67,6 +67,7 @@ _WX_COPY_TEX = _EXP_PREFIX + "copyTextures"
 _WX_APPLY_XFORM = _EXP_PREFIX + "applyTransforms"
 _WX_EXPORT_SKIN = _EXP_PREFIX + "exportSkin"
 _WX_EXPORT_ANIM = _EXP_PREFIX + "exportAnimation"
+_WX_REDUCE_KEYS = _EXP_PREFIX + "reduceKeys"
 _WX_YUP = _EXP_PREFIX + "yUp"
 _WX_NORMAL_STYLE = _EXP_PREFIX + "normalMapStyle"
 
@@ -343,6 +344,8 @@ def build_export_ui(parent, opts):
     _section("Rigging & Animation")
     _checkbox(_WX_EXPORT_SKIN, "Skinning", opts.get("exportSkin", True))
     _checkbox(_WX_EXPORT_ANIM, "Animation", opts.get("exportAnimation", True))
+    _checkbox(_WX_REDUCE_KEYS, "Reduce keys (drop the ones interpolation gives)",
+              opts.get("reduceKeys", True))
     _end_section()
 
     cmds.setParent("..")  # outer
@@ -363,6 +366,7 @@ def query_export_ui():
         "applyTransforms": _query_checkbox(_WX_APPLY_XFORM),
         "exportSkin":      _query_checkbox(_WX_EXPORT_SKIN),
         "exportAnimation": _query_checkbox(_WX_EXPORT_ANIM),
+        "reduceKeys":      _query_checkbox(_WX_REDUCE_KEYS),
     }
     return _prefs.serialize(opts)
 

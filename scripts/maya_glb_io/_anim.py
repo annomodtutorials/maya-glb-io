@@ -12,13 +12,29 @@ Conventions mirrored from _build.py:
     degrees via om.MQuaternion(...).asEulerRotation(), exactly like _apply_trs.
   * scale samples are keyed verbatim (scale is unitless).
 
-Known limitations (v1):
-  * Euler conversion of per-key quaternions can introduce gimbal/axis flips
-    between adjacent keys (no quaternion-curve unrolling). The rotateOrder of
-    the target node is respected but euler discontinuities are not smoothed.
-  * CUBICSPLINE tangents are NOT reconstructed: we key the value element of
-    each (in-tangent, value, out-tangent) triple with spline/auto tangents.
-    This applies to morph `weights` channels too — the value element is keyed.
+Rotation:
+  Each key's quaternion becomes the euler solution closest to the key before
+  it (MEulerRotation.setToClosestSolution), so curves stay continuous instead
+  of jumping between equivalent angles. Maya interpolates the three euler
+  curves, glTF the quaternion: between two keys far apart the paths differ,
+  on per-frame samples (what exporters write) they do not.
+
+CUBICSPLINE:
+  * translation, scale and morph weights keep the file's tangents: every key
+    gets fixed in and out tangents with the glTF slopes (units per second,
+    turned into Maya's per-frame angles), which gives the same Hermite curve.
+  * rotation tangents are quaternion derivatives, which an euler curve cannot
+    hold. The spline is evaluated at every whole frame between its keys and
+    keyed there with linear tangents.
+
+Several animations:
+  Maya has one timeline, so every animation is keyed on it. When the file's
+  animations do not overlap in time (a file exported from one Maya timeline,
+  clips sharing at most their end frames) they keep their own frames. When they
+  overlap (most files: every animation starts at 0) they are laid out one after
+  another, in file order, ANIMATION_GAP frames apart. Each animation gets a time
+  slider bookmark with its name and range (option "animationBookmarks", default
+  on), and the scene's animation range grows to hold them all.
 
 Morph-target `weights` channels:
   A glTF `weights` channel animates ALL of a mesh's morph weights at once. Its
@@ -29,6 +45,8 @@ Morph-target `weights` channels:
 """
 from __future__ import annotations
 
+import math
+import re
 from typing import Dict, List, Optional
 
 import maya.api.OpenMaya as om
@@ -85,6 +103,86 @@ def scene_fps():
     return _TIME_UNIT_FPS.get(unit, 24.0)
 
 
+ANIMATION_GAP = 10  # frames between animations laid out one after another
+
+
+def animation_span(anim, fps):
+    """(first, last) frame of an animation's keys, or None when it has none."""
+    times = [t for channel in anim.channels for t in channel.times]
+    if not times:
+        return None
+    return (_frame(min(times), fps), _frame(max(times), fps))
+
+
+def layout_offsets(spans, gap=ANIMATION_GAP):
+    """Frame offset per animation so that no two share frames.
+
+    spans: (first, last) frames or None, in file order. When no span starts
+    before another one ends (touching ends are fine) every offset is 0.
+    Otherwise the first animation stays where it is and each next one starts on
+    a whole frame `gap` frames after the previous one ends.
+    """
+    real = sorted(span for span in spans if span)
+    overlap = False
+    reach = None
+    for first, last in real:
+        if reach is not None and first < reach - 1e-6:
+            overlap = True
+            break
+        reach = last if reach is None else max(reach, last)
+    if not overlap:
+        return [0.0] * len(spans)
+    offsets = []
+    cursor = None
+    for span in spans:
+        if span is None:
+            offsets.append(0.0)
+            continue
+        offset = 0.0 if cursor is None else math.ceil(cursor + gap) - span[0]
+        offsets.append(offset)
+        cursor = span[1] + offset
+    return offsets
+
+
+_WHOLE_FRAME = 1e-3
+
+
+def _frame(seconds, fps, offset=0.0):
+    """The frame of a key. glTF stores times as 32-bit floats, so 20/24 s reads
+    back as frame 19.9999995: a frame that close to a whole one is that one."""
+    frame = seconds * fps + offset
+    whole = round(frame)
+    return float(whole) if abs(frame - whole) < _WHOLE_FRAME else frame
+
+
+def _bookmark(name, first, last):
+    """A time slider bookmark over first..last frames named `name`, or None."""
+    try:
+        if not cmds.pluginInfo("timeSliderBookmark", query=True, loaded=True):
+            cmds.loadPlugin("timeSliderBookmark", quiet=True)
+        node_name = "bookmark_" + (re.sub(r"[^A-Za-z0-9_]", "_", name) or "anim")
+        node = cmds.createNode("timeSliderBookmark", name=node_name)
+        cmds.setAttr(node + ".name", name, type="string")
+        cmds.setAttr(node + ".timeRangeStart", first)
+        cmds.setAttr(node + ".timeRangeStop", last)
+        return node
+    except Exception as exc:
+        om.MGlobal.displayWarning(
+            "[glb_io] could not make a bookmark for animation '%s': %s" % (name, exc)
+        )
+        return None
+
+
+def _grow_animation_range(first, last):
+    try:
+        start = cmds.playbackOptions(query=True, animationStartTime=True)
+        end = cmds.playbackOptions(query=True, animationEndTime=True)
+        cmds.playbackOptions(animationStartTime=min(start, first),
+                             animationEndTime=max(end, last))
+    except Exception:
+        pass
+
+
 def apply_animations(gltf, node_to_maya, coord_convert, unit_scale, options=None,
                      node_to_blendshape=None):
     # type: (object, Dict[int, str], object, float, Optional[dict], Optional[Dict[int, list]]) -> int
@@ -122,12 +220,26 @@ def apply_animations(gltf, node_to_maya, coord_convert, unit_scale, options=None
     fps = scene_fps()
     keyed_channels = 0
     node_to_blendshape = node_to_blendshape or {}
+    options = options or {}
+    spans = [animation_span(anim, fps) for anim in animations]
+    offsets = layout_offsets(spans)
+    if any(offsets):
+        om.MGlobal.displayInfo(
+            "[glb_io] the file's animations overlap in time; laid out one after "
+            "another, %d frames apart" % ANIMATION_GAP
+        )
 
-    for anim in animations:
+    for anim, span, offset in zip(animations, spans, offsets):
+        if span is not None:
+            first = round(span[0] + offset, 3)
+            last = round(span[1] + offset, 3)
+            if options.get("animationBookmarks", True):
+                _bookmark(anim.name, first, last)
+            _grow_animation_range(first, last)
         for channel in anim.channels:
             try:
                 if _apply_channel(channel, node_to_maya, coord_convert, fps,
-                                  node_to_blendshape):
+                                  node_to_blendshape, offset):
                     keyed_channels += 1
             except Exception as exc:
                 # One bad channel must never abort the whole import.
@@ -153,7 +265,7 @@ _AXIS_ATTRS = {
 
 
 def _apply_channel(channel, node_to_maya, coord_convert, fps,
-                   node_to_blendshape=None):
+                   node_to_blendshape=None, offset=0.0):
     """Key a single channel. Returns True if at least one key was set."""
     node = node_to_maya.get(channel.target_node)
     if not node:
@@ -173,7 +285,7 @@ def _apply_channel(channel, node_to_maya, coord_convert, fps,
 
     if path == "weights":
         return _apply_weights_channel(
-            channel, node, fps, node_to_blendshape or {}
+            channel, node, fps, node_to_blendshape or {}, offset
         )
 
     times = channel.times
@@ -190,14 +302,34 @@ def _apply_channel(channel, node_to_maya, coord_convert, fps,
     if attrs is None:
         return False
 
+    if cubic:
+        n_keys = min(n_keys, len(values) // 3)
+        if path == "rotation":
+            # Quaternion tangents have no euler counterpart: sample the spline.
+            times, values = _sample_cubic_rotation(times, values, n_keys, fps)
+            n_keys = len(times)
+            cubic = False
+            interp = "LINEAR"
+
     set_any = False
     prev_euler = None  # rotation continuity (euler unrolling) — see below
+    frames = []
+    slopes_in = ([], [], [])   # per axis, value units per second (CUBICSPLINE)
+    slopes_out = ([], [], [])
     for ki in range(n_keys):
-        seconds = times[ki]
-        frame = seconds * fps
+        frame = _frame(times[ki], fps, offset)
 
         if cubic:
             value = values[ki * 3 + 1]
+            tan_in = values[ki * 3]
+            tan_out = values[ki * 3 + 2]
+            if path == "translation":
+                tan_in = _convert_delta(coord_convert, tan_in)
+                tan_out = _convert_delta(coord_convert, tan_out)
+            frames.append(frame)
+            for axis in range(3):
+                slopes_in[axis].append(tan_in[axis])
+                slopes_out[axis].append(tan_out[axis])
         else:
             if ki >= len(values):
                 break
@@ -240,15 +372,21 @@ def _apply_channel(channel, node_to_maya, coord_convert, fps,
     if interp == "STEP":
         itt, ott = "linear", "step"
     elif cubic:
-        # No exact tangent reconstruction in v1 — use spline tangents so the
-        # curve is at least smooth through the keyed values.
-        itt, ott = "spline", "spline"
+        for axis, attr in enumerate(attrs):
+            _set_cubic_tangents(
+                node, attr, frames, slopes_in[axis], slopes_out[axis], fps
+            )
+        return True
     else:  # LINEAR (and unknown -> default linear)
         itt, ott = "linear", "linear"
 
+    # Only this channel's keys: another animation of the file may have keyed
+    # the same attribute with another interpolation.
+    span = frames_of(times, fps, offset)
     for attr in attrs:
         try:
-            cmds.keyTangent(node, edit=True, attribute=attr, itt=itt, ott=ott)
+            cmds.keyTangent(node, edit=True, attribute=attr, time=span,
+                            itt=itt, ott=ott)
         except Exception:
             # Tangent setting is cosmetic; never let it fail the channel.
             pass
@@ -256,7 +394,97 @@ def _apply_channel(channel, node_to_maya, coord_convert, fps,
     return True
 
 
-def _apply_weights_channel(channel, node, fps, node_to_blendshape):
+def frames_of(times, fps, offset=0.0):
+    """(first, last) frame of a channel's keys, as a keyTangent time range."""
+    return (_frame(times[0], fps, offset), _frame(times[-1], fps, offset))
+
+
+def _convert_delta(coord_convert, vector):
+    """A direction (a tangent) through coord_convert. The convert is linear
+    (unit scale, axis swap), so the difference of two converted points is the
+    converted direction, whatever offset a convert might add."""
+    zero = coord_convert((0.0, 0.0, 0.0))
+    moved = coord_convert((vector[0], vector[1], vector[2]))
+    return (moved[0] - zero[0], moved[1] - zero[1], moved[2] - zero[2])
+
+
+def _set_cubic_tangents(node, attr, frames, slopes_in, slopes_out, fps):
+    """Give each key of a CUBICSPLINE channel the file's tangents.
+
+    glTF's cubic Hermite spline and a Maya curve with non-weighted fixed
+    tangents are the same curve when the slopes match. glTF slopes are value
+    units per second; Maya's tangent angle is atan(value units per frame).
+    """
+    try:
+        cmds.keyTangent(node, attribute=attr, edit=True, weightedTangents=False)
+    except Exception:
+        pass
+    for frame, slope_in, slope_out in zip(frames, slopes_in, slopes_out):
+        try:
+            cmds.keyTangent(node, attribute=attr, edit=True, time=(frame,),
+                            lock=False, itt="fixed", ott="fixed")
+            cmds.keyTangent(
+                node, attribute=attr, edit=True, time=(frame,),
+                inAngle=math.degrees(math.atan(slope_in / fps)),
+                outAngle=math.degrees(math.atan(slope_out / fps)),
+            )
+        except Exception:
+            # Tangent setting is cosmetic; never let it fail the channel.
+            pass
+
+
+def _sample_cubic_rotation(times, values, n_keys, fps):
+    """A CUBICSPLINE rotation channel as plain keys: the file's keys plus the
+    spline's value at every whole frame between them, each a unit quaternion.
+
+    Follows the glTF spec: with d = t1 - t0 and s = (t - t0) / d,
+      q = (2s^3 - 3s^2 + 1) v0 + (s^3 - 2s^2 + s) d b0
+        + (-2s^3 + 3s^2) v1 + (s^3 - s^2) d a1
+    where b0 is key 0's out-tangent and a1 key 1's in-tangent, then normalized.
+    """
+    out_times = []
+    out_values = []
+    for ki in range(n_keys):
+        v0 = values[ki * 3 + 1]
+        out_times.append(times[ki])
+        out_values.append(_unit(v0))
+        if ki + 1 >= n_keys:
+            break
+        t0 = times[ki]
+        t1 = times[ki + 1]
+        d = t1 - t0
+        if d <= 0.0:
+            continue
+        b0 = values[ki * 3 + 2]
+        v1 = values[(ki + 1) * 3 + 1]
+        a1 = values[(ki + 1) * 3]
+        frame = math.floor(t0 * fps + _WHOLE_FRAME) + 1
+        while frame < t1 * fps - _WHOLE_FRAME:
+            t = frame / fps
+            s = (t - t0) / d
+            s2 = s * s
+            s3 = s2 * s
+            h00 = 2 * s3 - 3 * s2 + 1
+            h10 = (s3 - 2 * s2 + s) * d
+            h01 = -2 * s3 + 3 * s2
+            h11 = (s3 - s2) * d
+            out_times.append(t)
+            out_values.append(_unit([
+                h00 * v0[c] + h10 * b0[c] + h01 * v1[c] + h11 * a1[c]
+                for c in range(4)
+            ]))
+            frame += 1
+    return out_times, out_values
+
+
+def _unit(quaternion):
+    length = math.sqrt(sum(c * c for c in quaternion))
+    if length < 1e-12:
+        return (0.0, 0.0, 0.0, 1.0)
+    return tuple(c / length for c in quaternion)
+
+
+def _apply_weights_channel(channel, node, fps, node_to_blendshape, offset=0.0):
     """Key a glTF morph-target `weights` channel onto its blendShape weights.
 
     A `weights` channel animates ALL of the mesh's morph weights together. Its
@@ -313,13 +541,20 @@ def _apply_weights_channel(channel, node, fps, node_to_blendshape):
             )
             continue
 
+        # CUBICSPLINE output is keyframe-major, then in / value / out blocks
+        # of N weights each: [in x N, value x N, out x N] per key.
+        frames = []
+        slopes_in = [[] for _ in range(n_targets)]
+        slopes_out = [[] for _ in range(n_targets)]
         for ki in range(n_keys):
-            frame = times[ki] * fps
+            frame = _frame(times[ki], fps, offset)
+            frames.append(frame)
             for t in range(n_targets):
                 if cubic:
-                    # (in, value, out) triple per target per key; take value.
-                    base = (ki * n_targets + t) * 3
-                    w = values[base + 1]
+                    base = ki * n_targets * 3
+                    w = values[base + n_targets + t]
+                    slopes_in[t].append(values[base + t])
+                    slopes_out[t].append(values[base + 2 * n_targets + t])
                 else:
                     w = values[ki * n_targets + t]
                 try:
@@ -335,13 +570,18 @@ def _apply_weights_channel(channel, node, fps, node_to_blendshape):
         if interp == "STEP":
             itt, ott = "linear", "step"
         elif cubic:
-            itt, ott = "spline", "spline"
+            for t in range(n_targets):
+                _set_cubic_tangents(
+                    bs, "weight[%d]" % t, frames, slopes_in[t], slopes_out[t], fps
+                )
+            continue
         else:
             itt, ott = "linear", "linear"
         for t in range(n_targets):
             try:
                 cmds.keyTangent(
-                    bs, edit=True, attribute="weight[%d]" % t, itt=itt, ott=ott
+                    bs, edit=True, attribute="weight[%d]" % t,
+                    time=(frames[0], frames[-1]), itt=itt, ott=ott
                 )
             except Exception:
                 pass

@@ -57,6 +57,7 @@ EXPORT_DEFAULTS = {
     # Style of the normal maps plugged into the scene. glTF is always OpenGL
     # (green up); "directx" flips green on the copy written into the export.
     "normalMapStyle":  ("opengl",     "str"),   # "opengl" | "directx"
+    "reduceKeys":      (True,         "bool"),  # drop keys interpolation reproduces
 }
 
 

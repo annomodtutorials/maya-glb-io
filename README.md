@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Maya 2022+](https://img.shields.io/badge/Maya-2022%2B-blue.svg)](https://www.autodesk.com/products/maya/)
-[![Version 1.0.3](https://img.shields.io/badge/version-1.0.3-orange.svg)](CHANGELOG.md)
+[![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-orange.svg)](CHANGELOG.md)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 Maya GLB I/O brings full glTF 2.0 in **both directions** to Maya — geometry, PBR materials,
@@ -208,9 +208,8 @@ You'll know when a new version ships, three ways:
   **Arnold**; Viewport 2.0 shows them only partially.
 - **Draco** needs a one-time internet connection to auto-install the DracoPy decoder.
 - Imported light intensity is approximate (glTF physical units → Maya); artist-tweakable.
-- A mesh whose skin weights are compressed *inside* Draco imports as static geometry (rare).
-- Animation is imported / exported as per-frame samples with euler rotation (no glTF curve tangents).
-- Maya rejects non-ASCII node names → such nodes are renamed to a safe ASCII name.
+- Rotation is keyed as euler angles; export writes linear samples of the evaluated motion (with key reduction), not Maya's curve tangents.
+- Maya node names are ASCII only; other names are changed in Maya but kept on the node and written back on export.
 
 ---
 
@@ -228,7 +227,6 @@ You'll know when a new version ships, three ways:
 
 - File Type Specific Options panel for **Export** (per-export overrides like the Import panel).
 - A pure-Python Draco path so the one-time decoder download is no longer needed.
-- Optional glTF animation curve tangents (currently per-frame sampled).
 
 (Suggestions welcome — open an issue.)
 
@@ -244,6 +242,8 @@ for how to file a good issue and how to run the Maya-free smoke tests before sen
 ## License
 
 Released under the **MIT License** — free for any use, including commercial. See [LICENSE](LICENSE).
+
+Thanks to **Vadim Rychkov** ([@Snuux](https://github.com/Snuux)) for the skin, units, animation, names, Draco-skin and UV-set fixes in 1.1.0, made for [bmaya-cli](https://github.com/Snuux/bmaya-cli).
 
 ---
 
