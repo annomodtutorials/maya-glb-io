@@ -105,8 +105,11 @@ def _metal_rough(gltf, pbr, shader, image_paths, name):
         return
 
     node = _ai_image(image_paths[img_idx], "Raw", name + "_metalRough")
-    cmds.connectAttr(node + ".outColorB", shader + ".metalness", force=True)
-    cmds.connectAttr(node + ".outColorG", shader + ".specularRoughness", force=True)
+    # factor 0 = channel always 0 (glTF multiplies), so don't wire it.
+    if pbr.get("metallicFactor", 1.0) > 0.0:
+        cmds.connectAttr(node + ".outColorB", shader + ".metalness", force=True)
+    if pbr.get("roughnessFactor", 1.0) > 0.0:
+        cmds.connectAttr(node + ".outColorG", shader + ".specularRoughness", force=True)
 
 
 def _normal(gltf, mat, shader, image_paths, name):

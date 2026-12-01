@@ -131,13 +131,14 @@ def _metal_rough(gltf, pbr, shader, image_paths, name):
     # StingrayPBS expects color (vec3) for metallic/roughness map inputs even
     # though only one channel is read. Broadcast the appropriate channel to
     # R/G/B so any channel sampled internally gets the right value.
+    # factor 0 = channel always 0 (glTF multiplies), so don't wire it.
     metal_attr = _find_attr(shader, _TEX_CANDIDATES["metallic"])
-    if metal_attr:
+    if metal_attr and pbr.get("metallicFactor", 1.0) > 0.0:
         C.broadcast_scalar_to_color(f + ".outColorB", shader + "." + metal_attr)
         C.try_set(shader + ".use_metallic_map", 1)
 
     rough_attr = _find_attr(shader, _TEX_CANDIDATES["roughness"])
-    if rough_attr:
+    if rough_attr and pbr.get("roughnessFactor", 1.0) > 0.0:
         C.broadcast_scalar_to_color(f + ".outColorG", shader + "." + rough_attr)
         C.try_set(shader + ".use_roughness_map", 1)
 

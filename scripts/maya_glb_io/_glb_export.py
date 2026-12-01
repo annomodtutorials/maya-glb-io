@@ -169,6 +169,7 @@ class MaterialDef(object):
         "occlusion_texture", "occlusion_strength",
         "emissive_factor", "emissive_texture",
         "alpha_mode", "alpha_cutoff", "double_sided",
+        "extensions",
     )
 
     def __init__(self, name="material"):
@@ -187,6 +188,9 @@ class MaterialDef(object):
         self.alpha_mode = "OPAQUE"            # OPAQUE / MASK / BLEND
         self.alpha_cutoff = 0.5
         self.double_sided = False
+        # {"KHR_materials_*": {...}}. Values may be TextureRef, or
+        # {"_tex": TextureRef, "scale": s} for a textureInfo with extra keys.
+        self.extensions = {}
 
 
 # ---------------------------------------------------------------------------
@@ -637,6 +641,9 @@ def build_gltf_doc(nodes, meshes, materials, scene_root_indices,
     }
     if materials_json:
         doc["materials"] = materials_json
+        used = sorted({n for m in materials_json for n in (m.get("extensions") or {})})
+        if used:
+            doc["extensionsUsed"] = used
     if textures_json:
         doc["textures"] = textures_json
     if images_json:
@@ -855,10 +862,30 @@ def _material_to_json(mat, intern_texture):
     if mat.double_sided:
         entry["doubleSided"] = True
 
+    if mat.extensions:
+        entry["extensions"] = {
+            name: _ext_value(data, intern_texture)
+            for name, data in mat.extensions.items()
+        }
+
     # An empty material is still valid; ensure it at least has a name slot.
     if not entry:
         entry = {"name": mat.name or "material"}
     return entry
+
+
+def _ext_value(v, intern_texture):
+    if isinstance(v, TextureRef):
+        return {"index": intern_texture(v)}
+    if isinstance(v, dict):
+        if "_tex" in v:
+            out = {"index": intern_texture(v["_tex"])}
+            out.update({k: x for k, x in v.items() if k != "_tex"})
+            return out
+        return {k: _ext_value(x, intern_texture) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_ext_value(x, intern_texture) for x in v]
+    return v
 
 
 def _image_to_json(img_ref, embed_images, gltf_external_bin, packer):

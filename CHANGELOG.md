@@ -5,6 +5,39 @@ All notable changes to Maya GLB I/O are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-02
+
+### Fixed — Export
+- **Unreal / other engines showed black or wrong materials.** When a map was plugged into
+  a slot, the export wrote Maya's evaluated slot value (often 0) as the glTF factor, and
+  glTF multiplies factor × map. A plugged slot now exports factor 1.0 (OpenPBR: the Base
+  Weight).
+- **Roughness map came back in Metalness.** A roughness-only map with metalness 0 now
+  exports `metallicFactor: 0`, and import no longer wires a map channel whose factor is 0
+  (OpenPBR, StingrayPBS, Arnold).
+- **Streaky normal maps in Unreal.** Meshes are now welded (one vertex per unique
+  position + normal + UV + colour) instead of three loose vertices per triangle, and the
+  wrong per-triangle tangents are no longer written — engines build MikkTSpace tangents,
+  the space Substance & co. bake in. Smaller files too.
+- **Hard edges / locked normals** now export exactly as Maya shows them (per face-vertex
+  normals instead of one averaged normal per vertex).
+- Normal map found on whichever normal slot is actually plugged (Normal Camera or
+  Geometry Normal).
+
+### Added — Export (OpenPBR)
+- Every OpenPBR map with a glTF slot is now exported: Specular Color / Weight
+  (`KHR_materials_specular`), Specular IOR (`KHR_materials_ior`), Coat
+  (`KHR_materials_clearcoat`), Fuzz (`KHR_materials_sheen`), Transmission
+  (`KHR_materials_transmission` + `KHR_materials_volume`), Thin Film
+  (`KHR_materials_iridescence`), Anisotropy (`KHR_materials_anisotropy`).
+- Specular factors are always written in full — Unreal reads a missing
+  `specularColorFactor` as black.
+- Maps with no glTF slot (e.g. a Specular Weight map) export their value and print a
+  warning naming the map.
+
+### Fixed — Import
+- Non-glass `KHR_materials_ior` now sets OpenPBR Specular IOR.
+
 ## [1.0.1] - 2026-06-22
 
 ### Added
@@ -61,5 +94,6 @@ Autodesk Maya 2022+.
 - Import and Export Preferences windows; one-time Draco-decoder installer.
 - Drag-and-drop `install.py`, a Maya module `.mod`, and Plug-in Manager loading.
 
+[1.0.2]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.2
 [1.0.1]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.1
 [1.0.0]: https://github.com/annomodtutorials/maya-glb-io/releases/tag/v1.0.0

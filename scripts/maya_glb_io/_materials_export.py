@@ -82,6 +82,12 @@ def shader_to_material_def(shader, name, image_cache, options=None):
         _warn("failed reading shader '%s' (%s): %s — using defaults"
               % (shader, node_type, exc))
 
+    # A map in the color slot replaces the Maya swatch, so glTF's multiplier
+    # must be 1 (openPBR sets its own, = baseWeight).
+    if mdef.base_color_texture is not None and node_type != "openPBRSurface":
+        a = mdef.base_color_factor[3] if len(mdef.base_color_factor) > 3 else 1.0
+        mdef.base_color_factor = [1.0, 1.0, 1.0, a]
+
     mdef.double_sided = bool(options.get("doubleSided", mdef.double_sided))
     return mdef
 
@@ -91,15 +97,24 @@ def shader_to_material_def(shader, name, image_cache, options=None):
 # ---------------------------------------------------------------------------
 
 def _from_openpbr(shader, mdef, image_cache):
-    # baseColor
+    # baseColor (OpenPBR base = baseWeight * baseColor). When a map drives the
+    # slot, glTF multiplies factor x texture, so the factor must be the weight
+    # only — never the connected attr's evaluated value (that came out black).
+    weight = _scalar_value(shader, ("baseWeight", "base_weight"))
+    weight = 1.0 if weight is None else weight
     tex = _texture_for(shader, ("baseColor", "base_color"), image_cache)
+    rgb = _color_value(shader, ("baseColor", "base_color"))
+    alpha = None
+    if not _is_connected(shader, ("geometryOpacity", "geometry_opacity")):
+        alpha = _scalar_value(shader, ("geometryOpacity", "geometry_opacity", "opacity"))
+    alpha = 1.0 if alpha is None else alpha
     if tex:
         mdef.base_color_texture = tex
-    rgb = _color_value(shader, ("baseColor", "base_color"))
-    alpha = _scalar_value(shader, ("geometryOpacity", "geometry_opacity", "opacity"))
-    if rgb is not None:
-        mdef.base_color_factor = [rgb[0], rgb[1], rgb[2],
-                                  alpha if alpha is not None else 1.0]
+        mdef.base_color_factor = [weight, weight, weight, alpha]
+    elif rgb is not None:
+        mdef.base_color_factor = [rgb[0] * weight, rgb[1] * weight,
+                                  rgb[2] * weight, alpha]
+    _openpbr_opacity_map(shader, mdef)
 
     # metalness
     metal_tex = _texture_for(
@@ -127,19 +142,180 @@ def _from_openpbr(shader, mdef, image_cache):
         mdef.normal_texture = ntex
         mdef.normal_scale = nscale
 
-    # emission
+    # emission (luminance 0 = emission off in Maya, so nothing to export)
     etex = _texture_for(shader, ("emissionColor", "emission_color"), image_cache)
     ecol = _color_value(shader, ("emissionColor", "emission_color"))
     elum = _scalar_value(shader, ("emissionLuminance", "emission_luminance",
                                   "emission"))
-    gate = 1.0 if (elum is None or elum > 0.0) else 0.0
-    if etex:
+    on = (elum is None or elum > 0.0
+          or _is_connected(shader, ("emissionLuminance", "emission_luminance")))
+    if on and etex:
         mdef.emissive_texture = etex
         mdef.emissive_factor = [1.0, 1.0, 1.0]
-    elif ecol is not None and gate > 0.0:
+    elif on and ecol is not None and any(c > 0.0 for c in ecol):
         mdef.emissive_factor = [ecol[0], ecol[1], ecol[2]]
 
+    _openpbr_specular(shader, mdef, image_cache)
+    _openpbr_coat(shader, mdef, image_cache)
+    _openpbr_fuzz(shader, mdef, image_cache)
+    _openpbr_transmission(shader, mdef, image_cache)
+    _openpbr_thin_film(shader, mdef, image_cache)
+    _openpbr_anisotropy(shader, mdef, image_cache)
+
     _infer_alpha_mode(mdef)
+
+
+# --- OpenPBR layers -> glTF KHR_materials_* (inverse of _materials/openpbr.py)
+
+def _openpbr_opacity_map(shader, mdef):
+    """glTF opacity lives in the baseColor texture's alpha. If geometryOpacity
+    is fed by that same file's alpha, it round-trips; any other map can't be
+    written without repacking, so say which one is dropped."""
+    attrs = ("geometryOpacity", "geometry_opacity")
+    if not _is_connected(shader, attrs):
+        return
+    ofile = _connected_file(shader, attrs)
+    bfile = _connected_file(shader, ("baseColor", "base_color"))
+    if ofile and bfile and _samefile(_file_texture_path(ofile) or "",
+                                     _file_texture_path(bfile) or "#"):
+        mdef.alpha_mode = "BLEND"
+    else:
+        _warn("'%s': opacity map is not the Base Color file's alpha; glTF "
+              "keeps opacity in the Base Color alpha, so it was skipped."
+              % shader)
+
+
+def _openpbr_specular(shader, mdef, image_cache):
+    ext = {}
+    w_attrs = ("specularWeight", "specular_weight")
+    c_attrs = ("specularColor", "specular_color")
+    if _is_connected(shader, w_attrs):
+        _warn("'%s': Specular Weight map skipped — glTF reads it from an alpha "
+              "channel; exported its value only." % shader)
+    w = _scalar_value(shader, w_attrs)
+    w = 1.0 if w is None else w
+    ctex = _texture_for(shader, c_attrs, image_cache)
+    c = _color_value(shader, c_attrs) or [1.0, 1.0, 1.0]
+    if ctex:
+        ext["specularColorTexture"] = ctex
+        c = [1.0, 1.0, 1.0]
+    if ctex or abs(w - 1.0) > 1e-6 or any(abs(v - 1.0) > 1e-6 for v in c):
+        # Always write BOTH factors, even at spec defaults: Unreal's
+        # Interchange reads a missing specularColorFactor as (0,0,0), not the
+        # spec's (1,1,1), and the material comes out black.
+        ext["specularFactor"] = w
+        ext["specularColorFactor"] = c
+        mdef.extensions["KHR_materials_specular"] = ext
+    ior = _scalar_value(shader, ("specularIOR", "specular_IOR", "specular_ior"))
+    if ior is not None and abs(ior - 1.5) > 1e-4:
+        mdef.extensions["KHR_materials_ior"] = {"ior": ior}
+
+
+def _openpbr_coat(shader, mdef, image_cache):
+    w_attrs = ("coatWeight", "coat_weight")
+    r_attrs = ("coatRoughness", "coat_roughness")
+    wtex = _texture_for(shader, w_attrs, image_cache)
+    w = _scalar_value(shader, w_attrs) or 0.0
+    if not wtex and w <= 0.0:
+        return
+    ext = {"clearcoatFactor": 1.0 if wtex else w}
+    if wtex:
+        ext["clearcoatTexture"] = wtex
+    rtex = _texture_for(shader, r_attrs, image_cache)
+    if rtex:
+        ext["clearcoatRoughnessFactor"] = 1.0
+        ext["clearcoatRoughnessTexture"] = rtex
+    else:
+        ext["clearcoatRoughnessFactor"] = _scalar_value(shader, r_attrs) or 0.0
+    ntex, nscale = _normal_texture_for(
+        shader, ("geometryCoatNormal", "geometry_coat_normal", "coatNormal"),
+        image_cache)
+    if ntex:
+        n = {"_tex": ntex}
+        if nscale != 1.0:
+            n["scale"] = nscale
+        ext["clearcoatNormalTexture"] = n
+    if _is_connected(shader, ("coatColor", "coat_color")):
+        _warn("'%s': Coat Color has no glTF slot; skipped." % shader)
+    mdef.extensions["KHR_materials_clearcoat"] = ext
+
+
+def _openpbr_fuzz(shader, mdef, image_cache):
+    w_attrs = ("fuzzWeight", "fuzz_weight")
+    c_attrs = ("fuzzColor", "fuzz_color")
+    r_attrs = ("fuzzRoughness", "fuzz_roughness")
+    w = _scalar_value(shader, w_attrs) or 0.0
+    if w <= 0.0 and not _is_connected(shader, w_attrs):
+        return
+    ext = {}
+    ctex = _texture_for(shader, c_attrs, image_cache)
+    if ctex:
+        ext["sheenColorTexture"] = ctex
+        ext["sheenColorFactor"] = [w, w, w]
+    else:
+        c = _color_value(shader, c_attrs) or [1.0, 1.0, 1.0]
+        ext["sheenColorFactor"] = [c[0] * w, c[1] * w, c[2] * w]
+    if _is_connected(shader, r_attrs):
+        _warn("'%s': Fuzz Roughness map skipped — glTF reads it from an alpha "
+              "channel; exported its value only." % shader)
+    ext["sheenRoughnessFactor"] = _scalar_value(shader, r_attrs) or 0.0
+    mdef.extensions["KHR_materials_sheen"] = ext
+
+
+def _openpbr_transmission(shader, mdef, image_cache):
+    w_attrs = ("transmissionWeight", "transmission_weight")
+    wtex = _texture_for(shader, w_attrs, image_cache)
+    w = _scalar_value(shader, w_attrs) or 0.0
+    if not wtex and w <= 0.0:
+        return
+    ext = {"transmissionFactor": 1.0 if wtex else w}
+    if wtex:
+        ext["transmissionTexture"] = wtex
+    mdef.extensions["KHR_materials_transmission"] = ext
+    depth = _scalar_value(shader, ("transmissionDepth", "transmission_depth"))
+    tcol = _color_value(shader, ("transmissionColor", "transmission_color"))
+    if depth and depth > 0.0 and tcol is not None:
+        mdef.extensions["KHR_materials_volume"] = {
+            "thicknessFactor": 0.0,
+            "attenuationColor": tcol,
+            "attenuationDistance": depth,
+        }
+
+
+def _openpbr_thin_film(shader, mdef, image_cache):
+    w_attrs = ("thinFilmWeight", "thin_film_weight")
+    wtex = _texture_for(shader, w_attrs, image_cache)
+    w = _scalar_value(shader, w_attrs) or 0.0
+    if not wtex and w <= 0.0:
+        return
+    ext = {"iridescenceFactor": 1.0 if wtex else w}
+    if wtex:
+        ext["iridescenceTexture"] = wtex
+    ior = _scalar_value(shader, ("thinFilmIOR", "thin_film_IOR", "thin_film_ior"))
+    if ior is not None:
+        ext["iridescenceIor"] = ior
+    thick = _scalar_value(shader, ("thinFilmThickness", "thin_film_thickness"))
+    if thick is not None:
+        ext["iridescenceThicknessMinimum"] = thick
+        ext["iridescenceThicknessMaximum"] = thick
+    mdef.extensions["KHR_materials_iridescence"] = ext
+
+
+def _openpbr_anisotropy(shader, mdef, image_cache):
+    import math
+    a_attrs = ("specularRoughnessAnisotropy", "specular_roughness_anisotropy")
+    s = _scalar_value(shader, a_attrs) or 0.0
+    if _is_connected(shader, a_attrs):
+        _warn("'%s': Anisotropy map skipped — glTF needs a direction map; "
+              "exported its value only." % shader)
+    if s <= 0.0:
+        return
+    ext = {"anisotropyStrength": s}
+    rot = _scalar_value(shader, ("specularRoughnessAnisotropyRotation",
+                                 "specular_roughness_anisotropy_rotation"))
+    if rot:
+        ext["anisotropyRotation"] = rot * 2.0 * math.pi
+    mdef.extensions["KHR_materials_anisotropy"] = ext
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +563,14 @@ def _color_value(shader, candidates):
     return None
 
 
+def _is_connected(shader, candidates):
+    attr = _first_attr(shader, candidates)
+    if attr is None:
+        return False
+    return bool(cmds.listConnections(shader + "." + attr, source=True,
+                                     destination=False))
+
+
 def _bool_attr(shader, name):
     if not cmds.attributeQuery(name, node=shader, exists=True):
         # If a StingrayPBS lacks the use_* flag, default to "consider it on"
@@ -488,6 +672,10 @@ def _normal_texture_for(shader, candidates, image_cache):
     normal input connects to a utility whose own input is the file. We also
     pull a scale from bump2d.bumpDepth / aiNormalMap.strength when present.
     """
+    # Prefer the candidate that is actually plugged (openPBR has both
+    # geometryNormal and normalCamera on some Maya versions).
+    wired = [c for c in candidates if _is_connected(shader, (c,))]
+    candidates = tuple(wired) or candidates
     attr = _first_attr(shader, candidates)
     if attr is None:
         return None, 1.0
@@ -520,27 +708,36 @@ def _normal_texture_for(shader, candidates, image_cache):
 # ---------------------------------------------------------------------------
 
 def _assign_metal_rough_textures(mdef, metal_tex, rough_tex):
-    """glTF packs metal in B and rough in G of ONE texture. We only emit a
-    combined metallicRoughnessTexture when both channels resolve to the SAME
-    image file (already-packed ORM workflow). Otherwise we keep factors and
-    skip the texture, since splitting one Maya file across two glTF channels
-    would require image processing we don't do here."""
+    """glTF reads metal from B and rough from G of ONE texture, multiplied by
+    metallicFactor / roughnessFactor. The texture is written as-is (no
+    repacking). A textured channel gets factor 1.0; an untextured channel keeps
+    its Maya value as the factor — e.g. a grey roughness map with metalness 0
+    exports roughnessFactor 1 + metallicFactor 0, so readers get metal 0."""
     if metal_tex and rough_tex:
         same = (metal_tex.image.file_path and rough_tex.image.file_path and
                 _samefile(metal_tex.image.file_path, rough_tex.image.file_path))
         if same:
             mdef.metallic_roughness_texture = metal_tex
+            mdef.metallic_factor = 1.0
+            mdef.roughness_factor = 1.0
             return
-        # Different files — prefer roughness texture (more visually impactful),
-        # keep metal as a factor. Warn so the user knows a channel was dropped.
-        _warn("metallic and roughness use different texture files; glTF needs "
-              "them packed in one image. Emitting the roughness texture only; "
-              "metalness exported as a factor.")
+        _warn("metalness and roughness use two different files; glTF holds "
+              "both in one image. Exported the roughness map; metalness "
+              "exported as its value only.")
         mdef.metallic_roughness_texture = rough_tex
+        mdef.roughness_factor = 1.0
     elif metal_tex:
         mdef.metallic_roughness_texture = metal_tex
+        mdef.metallic_factor = 1.0
+        if mdef.roughness_factor > 0.0:
+            _warn("only a metalness map is connected; glTF will also read its "
+                  "green channel as roughness (x %.3f)." % mdef.roughness_factor)
     elif rough_tex:
         mdef.metallic_roughness_texture = rough_tex
+        mdef.roughness_factor = 1.0
+        if mdef.metallic_factor > 0.0:
+            _warn("only a roughness map is connected; glTF will also read its "
+                  "blue channel as metalness (x %.3f)." % mdef.metallic_factor)
 
 
 def _samefile(a, b):

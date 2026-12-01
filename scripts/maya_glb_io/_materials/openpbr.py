@@ -79,6 +79,11 @@ def build_material(gltf, mat, index, image_paths, name_prefix):
     _from_iridescence(gltf, mat, shader, image_paths, mat_name)
     _from_specular(gltf, mat, shader, image_paths, mat_name)
 
+    # Non-glass IOR (glass materials already set it in _transmission).
+    ior_ext = (mat.get("extensions") or {}).get("KHR_materials_ior")
+    if ior_ext and "ior" in ior_ext and not C.transmission_info(mat):
+        _set_with_fallback(shader, _IOR_ATTRS, float(ior_ext["ior"]))
+
     return shader, sg
 
 
@@ -242,9 +247,13 @@ def _metal_rough(gltf, pbr, shader, image_paths, name):
 
     f = C.make_file_node(image_paths[img_idx], "Raw", name + "_metalRough")
 
-    # glTF spec: metallicRoughnessTexture.B → metalness, .G → roughness (both scalar)
-    _connect_with_fallback(f + ".outColorB", shader, _ATTRS["metalness"], "baseMetalness")
-    _connect_with_fallback(f + ".outColorG", shader, _ATTRS["roughness"], "specularRoughness")
+    # glTF spec: metallicRoughnessTexture.B → metalness, .G → roughness (both
+    # scalar), each multiplied by its factor. A factor of 0 means the channel
+    # is always 0 whatever the map holds — keep the constant, don't wire it.
+    if metal_f > 0.0:
+        _connect_with_fallback(f + ".outColorB", shader, _ATTRS["metalness"], "baseMetalness")
+    if rough_f > 0.0:
+        _connect_with_fallback(f + ".outColorG", shader, _ATTRS["roughness"], "specularRoughness")
 
 
 # openPBR specular-colour input candidates (the dielectric specular tint used by

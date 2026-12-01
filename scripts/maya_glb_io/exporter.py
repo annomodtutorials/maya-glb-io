@@ -12,8 +12,8 @@ _materials_export), dedupes materials + images, and writes a .glb or .gltf via
 _glb_export.
 
 Mesh extraction is adapted from maya_anno_addon/_glb_writer.py but generalised
-(no Anno meter-only assumption): geometry is unwelded per-face-vertex, normals
-are per-vertex object-space, tangents are UV-derived vec4, TEXCOORD_0 has V
+(no Anno meter-only assumption): geometry is welded per unique
+(vertex, face-vertex normal, uv, colour), normals are per face-vertex, no TANGENT (readers build MikkTSpace), TEXCOORD_0 has V
 flipped to glTF top-left, COLOR_0 emitted as float vec4 when a colour set
 exists.
 
@@ -438,14 +438,18 @@ class _SceneBuilder(object):
 
         positions = []
         normals = []
-        tangents = []
         uvs = []
         colors = []
         indices = []
 
         face_set = set(face_indices)
         poly_iter = om.MItMeshPolygon(dag)
-        next_vid = 0
+
+        # Welded output: one glTF vertex per unique (mesh vertex, normal, uv,
+        # colour). Unwelded triangles break smooth tangent space in engines
+        # (normal maps go streaky in Unreal) and triple the file size.
+        # orig_vids_out stays parallel to the emitted vertices.
+        vert_index = {}
 
         while not poly_iter.isDone():
             face_idx = poly_iter.index()
@@ -457,65 +461,59 @@ class _SceneBuilder(object):
             triangle_count = len(triangle_verts) // 3
             for tri_i in range(triangle_count):
                 base = tri_i * 3
-                tri_globals = [triangle_verts[base + j] for j in range(3)]
-
-                tri_uvs = (_tri_uvs(poly_iter, tri_globals, u_arr, v_arr)
-                           if has_uvs else None)
-                tri_tangent = _compute_tri_tangent(pos_array, tri_globals, tri_uvs)
-
                 for j in range(3):
-                    vg = tri_globals[j]
+                    vg = triangle_verts[base + j]
 
-                    # POSITION
-                    p = pos_array[vg]
-                    if world_mat is not None:
-                        wp = om.MPoint(p) * world_mat
-                        positions.extend([wp.x / self.unit_scale,
-                                          wp.y / self.unit_scale,
-                                          wp.z / self.unit_scale])
-                    else:
-                        positions.extend([p.x / self.unit_scale,
-                                          p.y / self.unit_scale,
-                                          p.z / self.unit_scale])
-
-                    # NORMAL
+                    # NORMAL — per face-vertex, so hard edges / locked normals
+                    # export exactly as Maya shows them.
                     try:
-                        n = mfn.getVertexNormal(vg, True, om.MSpace.kObject)
+                        n = mfn.getFaceVertexNormal(face_idx, vg, om.MSpace.kObject)
                         if normal_mat is not None:
-                            nv = om.MVector(n.x, n.y, n.z) * normal_mat
-                            nv.normalize()
-                            normals.extend([nv.x, nv.y, nv.z])
-                        else:
-                            normals.extend([n.x, n.y, n.z])
+                            n = om.MVector(n.x, n.y, n.z) * normal_mat
+                        n = om.MVector(n.x, n.y, n.z).normal()
+                        nrm = (n.x, n.y, n.z)
                     except RuntimeError:
-                        normals.extend([0.0, 1.0, 0.0])
-
-                    # TANGENT (vec4, w=1 right-handed)
-                    tangents.extend([tri_tangent[0], tri_tangent[1],
-                                     tri_tangent[2], 1.0])
+                        nrm = (0.0, 1.0, 0.0)
 
                     # TEXCOORD_0 (flip V to glTF top-left)
+                    uv = None
                     if has_uvs:
                         try:
                             local_fv = _find_local_face_vertex(poly_iter, vg)
                             uv_idx = poly_iter.getUVIndex(local_fv)
-                            uvs.extend([float(u_arr[uv_idx]),
-                                        1.0 - float(v_arr[uv_idx])])
+                            uv = (float(u_arr[uv_idx]), 1.0 - float(v_arr[uv_idx]))
                         except (RuntimeError, IndexError):
-                            uvs.extend([0.0, 0.0])
+                            uv = (0.0, 0.0)
 
-                    # COLOR_0
+                    col = None
                     if color_set_name:
-                        colors.extend(_face_vertex_color(
-                            mfn, face_idx, vg, color_set_name
-                        ))
+                        col = tuple(_face_vertex_color(
+                            mfn, face_idx, vg, color_set_name))
 
-                    # Track the original mesh vertex id for skin-weight lookup.
-                    if orig_vids_out is not None:
-                        orig_vids_out.append(vg)
+                    key = (vg, round(nrm[0], 5), round(nrm[1], 5),
+                           round(nrm[2], 5), uv, col)
+                    out_i = vert_index.get(key)
+                    if out_i is None:
+                        out_i = len(vert_index)
+                        vert_index[key] = out_i
 
-                    indices.append(next_vid)
-                    next_vid += 1
+                        p = pos_array[vg]
+                        if world_mat is not None:
+                            p = om.MPoint(p) * world_mat
+                        positions.extend([p.x / self.unit_scale,
+                                          p.y / self.unit_scale,
+                                          p.z / self.unit_scale])
+                        normals.extend(nrm)
+                        # No TANGENT on purpose: readers build MikkTSpace
+                        # tangents — the space Substance & co. bake normals in.
+                        if uv is not None:
+                            uvs.extend(uv)
+                        if col is not None:
+                            colors.extend(col)
+                        if orig_vids_out is not None:
+                            orig_vids_out.append(vg)
+
+                    indices.append(out_i)
 
             poly_iter.next()
 
@@ -526,7 +524,6 @@ class _SceneBuilder(object):
             positions=positions,
             indices=indices,
             normals=normals,
-            tangents=tangents,
             texcoords=uvs,
             colors=colors,
         )
@@ -1374,41 +1371,6 @@ def _find_local_face_vertex(poly_iter, global_vertex_idx):
         if gv == global_vertex_idx:
             return local_i
     return 0
-
-
-def _tri_uvs(poly_iter, tri_globals, u_arr, v_arr):
-    out = []
-    for g in tri_globals:
-        try:
-            local_fv = _find_local_face_vertex(poly_iter, g)
-            uv_idx = poly_iter.getUVIndex(local_fv)
-            out.append((float(u_arr[uv_idx]), 1.0 - float(v_arr[uv_idx])))
-        except (RuntimeError, IndexError):
-            out.append((0.0, 0.0))
-    return out
-
-
-def _compute_tri_tangent(pos_array, tri_globals, tri_uvs):
-    if not tri_uvs:
-        return (1.0, 0.0, 0.0)
-    p1 = pos_array[tri_globals[0]]
-    p2 = pos_array[tri_globals[1]]
-    p3 = pos_array[tri_globals[2]]
-    e1 = (p2.x - p1.x, p2.y - p1.y, p2.z - p1.z)
-    e2 = (p3.x - p1.x, p3.y - p1.y, p3.z - p1.z)
-    duv1 = (tri_uvs[1][0] - tri_uvs[0][0], tri_uvs[1][1] - tri_uvs[0][1])
-    duv2 = (tri_uvs[2][0] - tri_uvs[0][0], tri_uvs[2][1] - tri_uvs[0][1])
-    denom = duv1[0] * duv2[1] - duv2[0] * duv1[1]
-    if abs(denom) < 1e-8:
-        return (1.0, 0.0, 0.0)
-    f = 1.0 / denom
-    tx = f * (duv2[1] * e1[0] - duv1[1] * e2[0])
-    ty = f * (duv2[1] * e1[1] - duv1[1] * e2[1])
-    tz = f * (duv2[1] * e1[2] - duv1[1] * e2[2])
-    length = (tx * tx + ty * ty + tz * tz) ** 0.5
-    if length < 1e-8:
-        return (1.0, 0.0, 0.0)
-    return (tx / length, ty / length, tz / length)
 
 
 # ---------------------------------------------------------------------------
