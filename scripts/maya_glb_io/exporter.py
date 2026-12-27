@@ -552,7 +552,7 @@ class _SceneBuilder(object):
                     col = None
                     if color_set_name:
                         col = tuple(_face_vertex_color(
-                            mfn, face_idx, vg, color_set_name))
+                            poly_iter, vg, color_set_name))
 
                     key = (vg, round(nrm[0], 5), round(nrm[1], 5),
                            round(nrm[2], 5), uv, more, col)
@@ -1388,11 +1388,14 @@ def _shader_for_sg(sg_name):
 # Mesh math helpers (adapted from _glb_writer.py)
 # ---------------------------------------------------------------------------
 
-def _face_vertex_color(mfn, face_idx, vertex_idx, color_set_name):
+def _face_vertex_color(poly_iter, vertex_idx, color_set_name):
     if not color_set_name:
         return [1.0, 1.0, 1.0, 1.0]
     try:
-        c = mfn.getFaceVertexColor(face_idx, vertex_idx, color_set_name)
+        # Python API 2.0 has no MFnMesh.getFaceVertexColor; read the colour
+        # from the polygon iterator, which indexes vertices per face.
+        local_fv = _find_local_face_vertex(poly_iter, vertex_idx)
+        c = poly_iter.getColors(color_set_name)[local_fv]
         return [c.r, c.g, c.b, c.a]
     except (RuntimeError, IndexError):
         return [1.0, 1.0, 1.0, 1.0]
